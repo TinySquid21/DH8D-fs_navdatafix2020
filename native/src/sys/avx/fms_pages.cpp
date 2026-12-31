@@ -105,7 +105,12 @@ int manual_candidates(const char *id, Wpt *out) {
   for (int i = 0; i < n; ++i) {
     const auto &r = hits[i];
     out[i] = Wpt(); out[i].id = r.id; out[i].region = r.region;
-    out[i].lat = r.lat; out[i].lon = r.lon; out[i].kind = "FIX";
+    out[i].lat = r.lat; out[i].lon = r.lon;
+    if (r.kind == navdb::K_VOR || r.kind == navdb::K_DME) {
+      out[i].kind = r.kind == navdb::K_DME ? "DME" : "VOR";
+      out[i].freq = r.freq;
+    }
+    else out[i].kind = "FIX";
   }
   return n;
 }
@@ -1020,7 +1025,7 @@ static int fpl_fields(const char *id, int op, const char *b, const char **err) {
   CTX.ins_pos = k;
   Wpt tmp; const Wpt *ref = ref_pos(&tmp);
 #ifdef DH8_MSFS2020
-  if (slen(b) == 5) {
+  if (slen(b) == 3 || slen(b) == 5) {
     static Wpt hits[32];
     if (!lookup_ident(b, &ref->lat, &ref->lon, nullptr, hits, 1)) {
       const int count = manual_candidates(b, hits);

@@ -247,18 +247,30 @@ DWORD last_send() { DWORD sid = 0; SimConnect_GetLastSentPacketID(handle(), &sid
 #ifdef DH8_MSFS2020
 // Manual FPL and NAV DATA lookups have their own request IDs. Results are
 // never inserted in the active plan by a SimConnect callback.
-constexpr DWORD DEF_MANUAL = 6;
+constexpr DWORD DEF_MANUAL = 6, DEF_MANUAL_VOR = 7;
 struct ManualQuery {
   std::string id;
   DWORD request = 0, send = 0;
   double started = 0;
   std::vector<navdb::Rec> hits;
   bool overflow = false;
+  bool vor = false;
+  std::string region;
+  std::vector<std::string> regions;
+  bool start() {
+    const DWORD req = g_nextId++;
+    if (FAILED(SimConnect_RequestFacilityData_EX1(handle(), vor ? DEF_MANUAL_VOR : DEF_MANUAL,
+                                                 req, id.c_str(), region.c_str(), vor ? 'V' : 'W'))) return false;
+    request = req; started = now_s();
+    SimConnect_GetLastSentPacketID(handle(), &send);
+    return true;
+  }
   void finish() {
     request = send = 0;
+    if (!regions.empty() && !overflow) return;
     log("native: manual waypoint %s: %d matches", id.c_str(), (int)hits.size());
   }
-  void add_hit(const std::string &name, const std::string &region, double lat, double lon) {
+  void add_hit(const std::string &name, const std::string &reg, double lat, double lon, int freq = 0, bool dmeOnly = false) {
     if (name != id || !std::isfinite(lat) || !std::isfinite(lon) || std::fabs(lat) > 90 ||
         std::fabs(lon) > 180 || (lat == 0 && lon == 0)) return;
     for (const auto &x : hits)
@@ -266,8 +278,11 @@ struct ManualQuery {
     if (hits.size() >= 32) { overflow = true; return; }
     navdb::Rec rec{};
     snprintf(rec.id, sizeof rec.id, "%s", name.c_str());
-    snprintf(rec.region, sizeof rec.region, "%.2s", region.c_str());
-    rec.kind = navdb::K_FIX; rec.type = navdb::T_FIX;
+    snprintf(rec.region, sizeof rec.region, "%.2s", reg.c_str());
+    if (dmeOnly) { rec.kind = navdb::K_DME; rec.type = navdb::T_DME; }
+    else if (vor) { rec.kind = navdb::K_VOR; rec.type = navdb::T_VOR; }
+    else { rec.kind = navdb::K_FIX; rec.type = navdb::T_FIX; }
+    rec.freq = freq;
     rec.name = ""; rec.lat = lat; rec.lon = lon;
     hits.push_back(rec);
   }
@@ -281,7 +296,7 @@ int manual_query(const char *id, navdb::Rec *out, int cap) {
   if (!g_core || !handle()) return 0;
   for (auto i = manualQueries.begin(); i != manualQueries.end(); ++i) {
     if (i->id != id) continue;
-    if (i->request) {
+    if (!i->overflow && (i->request || !i->regions.empty())) {
       if (now_s() - i->started < 6) return -1;
       log("native: manual waypoint %s: timeout", id);
       manualQueries.erase(i);
@@ -295,12 +310,10 @@ int manual_query(const char *id, navdb::Rec *out, int cap) {
     return (int)i->hits.size();
   }
   if (manualQueries.size() >= 64) manualQueries.pop_front();
-  const DWORD req = g_nextId++;
-  if (FAILED(SimConnect_RequestFacilityData_EX1(handle(), DEF_MANUAL, req, id, "", 'W'))) return 0;
   manualQueries.emplace_back();
   auto &q = manualQueries.back();
-  q.id = id; q.request = req; q.started = now_s();
-  SimConnect_GetLastSentPacketID(handle(), &q.send);
+  q.id = id; q.vor = q.id.size() == 3;
+  if (!q.start()) { manualQueries.pop_back(); return 0; }
   log("native: manual waypoint %s requested", id);
   return -1;
 }
@@ -309,6 +322,10 @@ void define() {
 #ifdef DH8_MSFS2020
   for (const char *field : {"OPEN WAYPOINT", "LATITUDE", "LONGITUDE", "ICAO", "REGION", "CLOSE WAYPOINT"})
     add(DEF_MANUAL, field);
+  // MSFS 2020 VOR records identify the site by the original request ID.
+  for (const char *field : {"OPEN VOR", "VOR_LATITUDE", "VOR_LONGITUDE", "FREQUENCY", "IS_NAV", "TYPE",
+                            "IS_DME", "DME_LATITUDE", "DME_LONGITUDE", "CLOSE VOR"})
+    add(DEF_MANUAL_VOR, field);
 #endif
   const DWORD s0 = last_send() + 1;
   add(DEF_WPTR, "OPEN WAYPOINT"); add(DEF_WPTR, "N_ROUTES"); add(DEF_WPTR, "OPEN ROUTE");
@@ -803,7 +820,22 @@ bool nav_recv(const SIMCONNECT_RECV *r, DWORD sz) {
       size_t n = sz > offsetof(SIMCONNECT_RECV_FACILITY_DATA, Data) ? sz - offsetof(SIMCONNECT_RECV_FACILITY_DATA, Data) : 0;
 #ifdef DH8_MSFS2020
       if (auto *q = by_request(d->UserRequestId)) {
-        if (d->Type == SIMCONNECT_FACILITY_DATA_WAYPOINT && n >= 32) {
+        if (q->vor && d->Type == SIMCONNECT_FACILITY_DATA_VOR && n >= 28) {
+          Rd data(&d->Data, n);
+          double lat = data.f64(), lon = data.f64();
+          int hz = data.i32(), nav = data.i32(), type = data.i32();
+          // Keep the VOR position for VOR/DME and VORTAC. A standalone DME
+          // has its own coordinates and can have an unknown VOR class (0).
+          const int dme = n >= 32 ? data.i32() : 0;
+          const bool dmeOnly = nav == 0 && dme == 1 && type >= 0 && type <= 5 && n >= 48;
+          const bool isVor = nav == 1 && type >= 1 && type <= 5;
+          if (dmeOnly) { lat = data.f64(); lon = data.f64(); }
+          const size_t before = q->hits.size();
+          if (!data.bad && (isVor || dmeOnly) && hz >= 108000000 && hz <= 117950000)
+            q->add_hit(q->id, q->region, lat, lon, (int)lround(hz / 10000.0), dmeOnly);
+          log("native: manual navaid %s nav=%d dme=%d type=%d hz=%d bytes=%u added=%d",
+              q->id.c_str(), nav, dme, type, hz, (unsigned)n, (int)(q->hits.size() - before));
+        } else if (!q->vor && d->Type == SIMCONNECT_FACILITY_DATA_WAYPOINT && n >= 32) {
           Rd data(&d->Data, n);
           double lat = data.f64(), lon = data.f64();
           std::string id = data.str(8), reg = data.str(8);
@@ -828,6 +860,14 @@ bool nav_recv(const SIMCONNECT_RECV *r, DWORD sz) {
       for (DWORD i = 0; i < list->dwArraySize; ++i) {
         SIMCONNECT_FACILITY_MINIMAL f{};
         memcpy(&f, (const char *)r + head + i * sizeof f, sizeof f);
+        if (q->vor) {
+          // Minimal lists have no VOR type or frequency. Resolve each region before offering a candidate.
+          if (f.icao.Type != 'V' || cstr(f.icao.Ident, sizeof f.icao.Ident) != q->id) continue;
+          const std::string reg = cstr(f.icao.Region, sizeof f.icao.Region);
+          if (!q->region.empty() || reg.empty() || q->regions.size() >= 32) { q->overflow = true; break; }
+          if (std::find(q->regions.begin(), q->regions.end(), reg) == q->regions.end()) q->regions.push_back(reg);
+          continue;
+        }
         if (f.icao.Type != 'W') continue;
         q->add_hit(cstr(f.icao.Ident, sizeof f.icao.Ident), cstr(f.icao.Region, sizeof f.icao.Region),
                    f.lla.Latitude, f.lla.Longitude);
@@ -846,7 +886,7 @@ bool nav_recv(const SIMCONNECT_RECV *r, DWORD sz) {
       auto *e = (const SIMCONNECT_RECV_EXCEPTION *)r;
 #ifdef DH8_MSFS2020
       for (auto &q : manualQueries) if (q.send && q.send == e->dwSendID) {
-        q.hits.clear(); q.finish(); break;
+        q.hits.clear(); q.regions.clear(); q.finish(); break;
       }
 #endif
       if (g_cId && g_cSend && e->dwSendID == g_cSend) g_cEnded = true;
@@ -865,6 +905,14 @@ void nav_poll() {
     log("native: nav data: facility list %d gave nothing for 60 s (%d records so far) - nav database stays empty", g_list, g_cnt[g_list]);
   }
   if (!g_core) { list_work(3.0); return; }
+#ifdef DH8_MSFS2020
+  for (auto &q : manualQueries) {
+    if (q.request || q.overflow || q.regions.empty()) continue;
+    q.region = q.regions.back(); q.regions.pop_back();
+    if (!q.start()) { q.hits.clear(); q.regions.clear(); q.finish(); }
+    break;
+  }
+#endif
   const double t0 = now_ms();
   while (now_ms() - t0 < 2.0) {
     if (!g_job) {

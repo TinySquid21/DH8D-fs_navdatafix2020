@@ -466,8 +466,10 @@ static std::unordered_map<std::string, char> segKey, holdKey;
 void set_provider(const Provider *p) { PROV = p; }
 #ifdef DH8_MSFS2020
 int manual_lookup(const char *id, Rec *out, int cap) {
-  if (!PROV || !PROV->manual || !id || !out || cap < 1 || std::strlen(id) != 5) return 0;
-  for (int i = 0; i < 5; ++i) if (id[i] < 'A' || id[i] > 'Z') return 0;
+  if (!PROV || !PROV->manual || !id || !out || cap < 1) return 0;
+  const size_t len = std::strlen(id);
+  if (len != 3 && len != 5) return 0;
+  for (size_t i = 0; i < len; ++i) if (id[i] < 'A' || id[i] > 'Z') return 0;
   return PROV->manual(id, out, cap);
 }
 #endif
