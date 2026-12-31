@@ -96,6 +96,20 @@ void ask_wpt(const char *entry, const Wpt &ref, WptCb on_accept) {
   if (!make_wpt_from_entry(entry, &ref, &w, cands, &nc, &err)) { flash(err ? err : "NOT IN DATA BASE"); return; }
   if (nc > 1) confirm_wpt(cands, nc, on_accept); else confirm_wpt(&w, 1, on_accept);
 }
+#ifdef DH8_MSFS2020
+int manual_candidates(const char *id, Wpt *out) {
+  static navdb::Rec hits[32];
+  const int n = navdb::manual_lookup(id, hits, 32);
+  if (n < 0) { flash("SEARCHING - ENTER AGAIN"); return -1; }
+  if (UI.err == "SEARCHING - ENTER AGAIN") { UI.err = ""; UI.err_t = 0; }
+  for (int i = 0; i < n; ++i) {
+    const auto &r = hits[i];
+    out[i] = Wpt(); out[i].id = r.id; out[i].region = r.region;
+    out[i].lat = r.lat; out[i].lon = r.lon; out[i].kind = "FIX";
+  }
+  return n;
+}
+#endif
 Wpt pos_wpt() { Wpt w; w.id = "*PPOS*"; w.lat = POS.lat; w.lon = POS.lon; return w; }
 const Wpt *ref_pos(Wpt *tmp) {
   int ti = to_index();
@@ -1005,6 +1019,16 @@ static int fpl_fields(const char *id, int op, const char *b, const char **err) {
   g_fpl_pos = k;
   CTX.ins_pos = k;
   Wpt tmp; const Wpt *ref = ref_pos(&tmp);
+#ifdef DH8_MSFS2020
+  if (slen(b) == 5) {
+    static Wpt hits[32];
+    if (!lookup_ident(b, &ref->lat, &ref->lon, nullptr, hits, 1)) {
+      const int count = manual_candidates(b, hits);
+      if (count < 0) return -1;   // leave cursor and scratchpad intact
+      if (count > 0) { confirm_wpt(hits, count, cb_fpl_insert); return 1; }
+    }
+  }
+#endif
   ask_wpt(b, *ref, cb_fpl_insert);
   return 1;
 }

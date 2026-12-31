@@ -90,9 +90,16 @@ CifpRwy *cifp_rwy(const Cifp *P, const char *id);
 // ---- on-demand data from the simulator (exe bridge nav_sc.cpp: MSFS facilities through SimConnect). No provider = the
 // files above only (desk / wasm builds). With a provider, airways and holds are not in a file: they are asked for when
 // the FMS needs them and arrive a moment later (main thread); awy_ready() is false while an airway is being fetched.
+#ifdef DH8_MSFS2020
+// -1 means still pending, 0 means unavailable, positive values count the matches.
+int manual_lookup(const char *id, Rec *out, int cap);
+#endif
 struct Provider {
   void (*fix_routes)(const char *id, const char *region);                      // airways + holds through one fix
   void (*airway_walk)(const char *name, const char *id, const char *region);   // the whole airway, starting at this fix
+#ifdef DH8_MSFS2020
+  int (*manual)(const char *, Rec *, int) = nullptr;
+#endif
 };
 void set_provider(const Provider *p);
 void want_fix(const char *id, const char *region /* "" = any */);              // once per fix

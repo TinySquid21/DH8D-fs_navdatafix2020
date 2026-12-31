@@ -352,6 +352,9 @@ static int navdata_fields(const char *id, int op, const char *b, const char **er
   int n = lookup_ident(b, &la, &lo, nullptr, c, 32);
   if (n == 0) { Wpt *p = pilot_find(b); if (p) { c[0] = *p; n = 1; } }
   if (n == 0) { static Wpt w, cc[32]; int nc; const char *e; Wpt pw = pos_wpt(); if (make_wpt_from_entry(b, &pw, &w, cc, &nc, &e)) { c[0] = w; n = 1; } }
+#ifdef DH8_MSFS2020
+  if (!n) { n = manual_candidates(b, c); if (n < 0) return -1; }
+#endif
   if (n == 0) { *err = "NOT IN DATA BASE"; return 0; }
   confirm_wpt(c, n, nullptr);
   return 1;

@@ -46,6 +46,9 @@ const Wpt *ref_pos(Wpt *tmp);
 // waypoint confirmation (WPT INFO page)
 void confirm_wpt(const Wpt *cands, int n, WptCb on_accept);
 void ask_wpt(const char *entry, const Wpt &ref, WptCb on_accept);
+#ifdef DH8_MSFS2020
+int manual_candidates(const char *id, Wpt *out);
+#endif
 void want_list(int kinds);
 Hold *HD();                           // UI.ctx.hd (LN.hold or the page's own definition)
 void hold_retrue(Hold *h);

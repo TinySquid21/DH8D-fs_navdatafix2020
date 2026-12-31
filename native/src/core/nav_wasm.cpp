@@ -244,7 +244,72 @@ void legs(const char *child) {
   snprintf(b, sizeof b, "CLOSE %s", child); add(DEF_APT, b);
 }
 DWORD last_send() { DWORD sid = 0; SimConnect_GetLastSentPacketID(handle(), &sid); return sid; }
+#ifdef DH8_MSFS2020
+// Manual FPL and NAV DATA lookups have their own request IDs. Results are
+// never inserted in the active plan by a SimConnect callback.
+constexpr DWORD DEF_MANUAL = 6;
+struct ManualQuery {
+  std::string id;
+  DWORD request = 0, send = 0;
+  double started = 0;
+  std::vector<navdb::Rec> hits;
+  bool overflow = false;
+  void finish() {
+    request = send = 0;
+    log("native: manual waypoint %s: %d matches", id.c_str(), (int)hits.size());
+  }
+  void add_hit(const std::string &name, const std::string &region, double lat, double lon) {
+    if (name != id || !std::isfinite(lat) || !std::isfinite(lon) || std::fabs(lat) > 90 ||
+        std::fabs(lon) > 180 || (lat == 0 && lon == 0)) return;
+    for (const auto &x : hits)
+      if (std::fabs(x.lat - lat) < 1e-7 && std::fabs(x.lon - lon) < 1e-7) return;
+    if (hits.size() >= 32) { overflow = true; return; }
+    navdb::Rec rec{};
+    snprintf(rec.id, sizeof rec.id, "%s", name.c_str());
+    snprintf(rec.region, sizeof rec.region, "%.2s", region.c_str());
+    rec.kind = navdb::K_FIX; rec.type = navdb::T_FIX;
+    rec.name = ""; rec.lat = lat; rec.lon = lon;
+    hits.push_back(rec);
+  }
+};
+std::deque<ManualQuery> manualQueries;
+ManualQuery *by_request(DWORD req) {
+  if (req) for (auto &q : manualQueries) if (q.request == req) return &q;
+  return nullptr;
+}
+int manual_query(const char *id, navdb::Rec *out, int cap) {
+  if (!g_core || !handle()) return 0;
+  for (auto i = manualQueries.begin(); i != manualQueries.end(); ++i) {
+    if (i->id != id) continue;
+    if (i->request) {
+      if (now_s() - i->started < 6) return -1;
+      log("native: manual waypoint %s: timeout", id);
+      manualQueries.erase(i);
+      return 0;
+    }
+    if (i->hits.empty() || i->overflow || (int)i->hits.size() > cap) {
+      manualQueries.erase(i);
+      return 0;
+    }
+    std::copy(i->hits.begin(), i->hits.end(), out);
+    return (int)i->hits.size();
+  }
+  if (manualQueries.size() >= 64) manualQueries.pop_front();
+  const DWORD req = g_nextId++;
+  if (FAILED(SimConnect_RequestFacilityData_EX1(handle(), DEF_MANUAL, req, id, "", 'W'))) return 0;
+  manualQueries.emplace_back();
+  auto &q = manualQueries.back();
+  q.id = id; q.request = req; q.started = now_s();
+  SimConnect_GetLastSentPacketID(handle(), &q.send);
+  log("native: manual waypoint %s requested", id);
+  return -1;
+}
+#endif
 void define() {
+#ifdef DH8_MSFS2020
+  for (const char *field : {"OPEN WAYPOINT", "LATITUDE", "LONGITUDE", "ICAO", "REGION", "CLOSE WAYPOINT"})
+    add(DEF_MANUAL, field);
+#endif
   const DWORD s0 = last_send() + 1;
   add(DEF_WPTR, "OPEN WAYPOINT"); add(DEF_WPTR, "N_ROUTES"); add(DEF_WPTR, "OPEN ROUTE");
   for (const char *f : {"NAME", "TYPE", "NEXT_ICAO", "NEXT_REGION", "NEXT_TYPE", "PREV_ICAO", "PREV_REGION", "PREV_TYPE"}) add(DEF_WPTR, f);
@@ -705,7 +770,11 @@ void prov_walk(const char *name, const char *id, const char *region) {
   std::unique_ptr<Job> j(new Job); j->kind = JK_WALK; j->a = name; j->b = id; j->c = region;
   g_hi.push_back(std::move(j));
 }
+#ifdef DH8_MSFS2020
+const navdb::Provider kProv = {prov_fix, prov_walk, manual_query};
+#else
 const navdb::Provider kProv = {prov_fix, prov_walk};
+#endif
 const char *const kEmptyAwy = "I\n1100 Version - airways are fetched from the simulator on demand\n\n99\n";
 const char *const kEmptyHold = "I\n1140 Version - holds are fetched from the simulator on demand\n\n99\n";
 bool g_init = false;
@@ -732,14 +801,54 @@ bool nav_recv(const SIMCONNECT_RECV *r, DWORD sz) {
     case SIMCONNECT_RECV_ID_FACILITY_DATA: {
       auto *d = (const SIMCONNECT_RECV_FACILITY_DATA *)r;
       size_t n = sz > offsetof(SIMCONNECT_RECV_FACILITY_DATA, Data) ? sz - offsetof(SIMCONNECT_RECV_FACILITY_DATA, Data) : 0;
+#ifdef DH8_MSFS2020
+      if (auto *q = by_request(d->UserRequestId)) {
+        if (d->Type == SIMCONNECT_FACILITY_DATA_WAYPOINT && n >= 32) {
+          Rd data(&d->Data, n);
+          double lat = data.f64(), lon = data.f64();
+          std::string id = data.str(8), reg = data.str(8);
+          if (!data.bad) q->add_hit(id, reg, lat, lon);
+        }
+        return true;
+      }
+#endif
       if (g_cId && d->UserRequestId == g_cId && g_cFn) g_cFn(g_cCtx, d, n);
       return true;
     }
+#ifdef DH8_MSFS2020
+    case SIMCONNECT_RECV_ID_FACILITY_MINIMAL_LIST: {
+      const auto *list = (const SIMCONNECT_RECV_FACILITIES_LIST *)r;
+      const size_t head = sizeof(SIMCONNECT_RECV_FACILITIES_LIST);
+      if (sz < head) return true;
+      auto *q = by_request(list->dwRequestID);
+      if (!q) return true;
+      if (list->dwArraySize > (sz - head) / sizeof(SIMCONNECT_FACILITY_MINIMAL)) {
+        q->overflow = true; q->finish(); return true;
+      }
+      for (DWORD i = 0; i < list->dwArraySize; ++i) {
+        SIMCONNECT_FACILITY_MINIMAL f{};
+        memcpy(&f, (const char *)r + head + i * sizeof f, sizeof f);
+        if (f.icao.Type != 'W') continue;
+        q->add_hit(cstr(f.icao.Ident, sizeof f.icao.Ident), cstr(f.icao.Region, sizeof f.icao.Region),
+                   f.lla.Latitude, f.lla.Longitude);
+      }
+      if (list->dwEntryNumber + 1 >= list->dwOutOf) q->finish();
+      return true;
+    }
+#endif
     case SIMCONNECT_RECV_ID_FACILITY_DATA_END:
+#ifdef DH8_MSFS2020
+      if (auto *q = by_request(((const SIMCONNECT_RECV_FACILITY_DATA_END *)r)->RequestId)) q->finish();
+#endif
       if (g_cId && ((const SIMCONNECT_RECV_FACILITY_DATA_END *)r)->RequestId == g_cId) g_cEnded = true;
       return true;
     case SIMCONNECT_RECV_ID_EXCEPTION: {
       auto *e = (const SIMCONNECT_RECV_EXCEPTION *)r;
+#ifdef DH8_MSFS2020
+      for (auto &q : manualQueries) if (q.send && q.send == e->dwSendID) {
+        q.hits.clear(); q.finish(); break;
+      }
+#endif
       if (g_cId && g_cSend && e->dwSendID == g_cSend) g_cEnded = true;
       static int n = 0;
       if (++n <= 20) log("native: SimConnect exception %lu (send %lu)", (unsigned long)e->dwException, (unsigned long)e->dwSendID);

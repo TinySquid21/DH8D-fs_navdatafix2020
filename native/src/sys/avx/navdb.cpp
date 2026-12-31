@@ -464,6 +464,13 @@ static const Provider *PROV = nullptr;
 static std::unordered_map<std::string, char> wantFix, wantAwy;
 static std::unordered_map<std::string, char> segKey, holdKey;
 void set_provider(const Provider *p) { PROV = p; }
+#ifdef DH8_MSFS2020
+int manual_lookup(const char *id, Rec *out, int cap) {
+  if (!PROV || !PROV->manual || !id || !out || cap < 1 || std::strlen(id) != 5) return 0;
+  for (int i = 0; i < 5; ++i) if (id[i] < 'A' || id[i] > 'Z') return 0;
+  return PROV->manual(id, out, cap);
+}
+#endif
 void want_fix(const char *id, const char *region) {
   if (!PROV || !id || !id[0]) return;
   std::string k = std::string(id) + "|" + (region ? region : "");
