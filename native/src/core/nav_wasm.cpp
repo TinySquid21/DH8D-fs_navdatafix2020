@@ -236,6 +236,11 @@ void legs(const char *child) {
   char b[64];
   snprintf(b, sizeof b, "OPEN %s", child); add(DEF_APT, b);
   for (const char *const *f = kLegF; *f; f++) add(DEF_APT, *f);
+#ifdef DH8_MSFS2020
+  // Append the optional pair so older builds keep the same field offsets.
+  add(DEF_APT, "FIX_LATITUDE");
+  add(DEF_APT, "FIX_LONGITUDE");
+#endif
   snprintf(b, sizeof b, "CLOSE %s", child); add(DEF_APT, b);
 }
 DWORD last_send() { DWORD sid = 0; SimConnect_GetLastSentPacketID(handle(), &sid); return sid; }
@@ -295,6 +300,9 @@ void define() {
 
 // ------------------------------------------------------------------ CIFP (one airport) - same text as nav_sc.cpp
 struct Leg {
+#ifdef DH8_MSFS2020
+  double fixLat = 0, fixLon = 0;
+#endif
   int type; std::string fix, freg; int ftype, flyover, distMin, trueDeg, turn; std::string orig, oreg; int otype;
   float theta, rho, course, dist; int altDesc; float alt1, alt2, spd, vang; std::string ctr, creg; float radius; int iaf, iff, faf, map;
 };
@@ -318,8 +326,17 @@ Leg read_leg(Rd &r) {
   l.type = r.i32(); l.fix = r.str(8); l.freg = r.str(8); l.ftype = r.i32(); l.flyover = r.i32(); l.distMin = r.i32(); l.trueDeg = r.i32(); l.turn = r.i32();
   l.orig = r.str(8); l.oreg = r.str(8); l.otype = r.i32(); l.theta = r.f32(); l.rho = r.f32(); l.course = r.f32(); l.dist = r.f32(); l.altDesc = r.i32();
   l.alt1 = r.f32(); l.alt2 = r.f32(); l.spd = r.f32(); l.vang = r.f32(); l.ctr = r.str(8); l.creg = r.str(8);
-  l.radius = (r.e - r.p) >= 20 ? r.f32() : 0.f;
+  auto tail = r.e - r.p;
+#ifdef DH8_MSFS2020
+  // Some versions omit RADIUS. Account for the coordinate pair separately.
+  const bool havePair = tail == 32 || tail == 36;
+  if (havePair) tail -= 16;
+#endif
+  l.radius = tail >= 20 ? r.f32() : 0.f;
   l.iaf = r.i32(); l.iff = r.i32(); l.faf = r.i32(); l.map = r.i32();
+#ifdef DH8_MSFS2020
+  if (havePair) { l.fixLat = r.f64(); l.fixLon = r.f64(); }
+#endif
   return l;
 }
 void fill_apt(void *ctx, const SIMCONNECT_RECV_FACILITY_DATA *d, size_t n) {
@@ -449,7 +466,14 @@ void leg_line(std::string &o, const char *sect, int seq, const char *rtype, cons
   f[31] = l.ctr.empty() ? " " : l.ctr; f[32] = l.creg.empty() ? " " : l.creg;
   for (int i = 33; i <= 38; i++) f[i] = " ";
   o += sect; o += ':';
-  for (int i = 1; i <= 38; i++) { o += f[i]; o += i < 38 ? ',' : ';'; }
+  for (int i = 1; i <= 38; i++) { o += f[i]; if (i < 38) o += ','; }
+#ifdef DH8_MSFS2020
+  // Private extension to the in-memory procedure record, scoped to this leg.
+  if (!fix.empty() && !rwy && std::fabs(l.fixLat) <= 90 && std::fabs(l.fixLon) <= 180 &&
+      (std::fabs(l.fixLat) > 1e-6 || std::fabs(l.fixLon) > 1e-6))
+    appf(o, ",DH8POS,%.9f,%.9f", l.fixLat, l.fixLon);
+#endif
+  o += ';';
   o += '\n';
 }
 std::string dms(double v, bool lat) {

@@ -61,6 +61,10 @@ int n_idents();
 // ---- CIFP (CIFP/<ICAO>.dat, parsed on demand, async) ----
 enum { CIFP_SID, CIFP_STAR, CIFP_APPCH };
 struct CifpLeg {
+#ifdef DH8_MSFS2020
+  double fixLat, fixLon;
+  bool hasFixPosition;
+#endif
   int seq; char rtype[4]; char fix[8], region[4], sect[4]; char desc[8]; char turn[4]; char pt[4]; char nav[8], nav_region[4];
   double arc_r, theta, rho, crs;      // NaN = nil
   double dist, time;                  // dist NaN when the leg is timed (time set), time NaN otherwise

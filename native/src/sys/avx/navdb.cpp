@@ -632,6 +632,12 @@ static void cifp_parse(CifpOwn *P, const char *data, unsigned len) {
       auto F = [&](size_t i) -> std::string { return i < f.size() ? f[i] : std::string(); };
       std::string proc = trim(F(3)), trans = trim(F(4));
       CifpLeg *L = new CifpLeg{};
+#ifdef DH8_MSFS2020
+      L->hasFixPosition = F(39) == "DH8POS" &&
+          lua_tonumber(F(40), &L->fixLat) && lua_tonumber(F(41), &L->fixLon) &&
+          std::fabs(L->fixLat) <= 90 && std::fabs(L->fixLon) <= 180 &&
+          (std::fabs(L->fixLat) > 1e-6 || std::fabs(L->fixLon) > 1e-6);
+#endif
       double sq; L->seq = lua_tonumber(F(1), &sq) ? (int)sq : 0;
       scpy(L->rtype, sizeof L->rtype, trim(F(2))); scpy(L->fix, sizeof L->fix, trim(F(5))); scpy(L->region, sizeof L->region, trim(F(6)));
       scpy(L->sect, sizeof L->sect, trim(F(7))); scpy(L->desc, sizeof L->desc, F(9)); scpy(L->turn, sizeof L->turn, trim(F(10)));

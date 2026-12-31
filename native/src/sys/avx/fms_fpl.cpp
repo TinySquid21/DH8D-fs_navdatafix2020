@@ -311,7 +311,17 @@ static bool proc_fix(const navdb::CifpLeg *l, const char *icao, const Wpt *prev,
     }
   }
   double la = prev ? prev->lat : POS.lat, lo = prev ? prev->lon : POS.lon;
-  return find_wpt(l->fix, &la, &lo, l->region[0] ? l->region : nullptr, out);
+  if (find_wpt(l->fix, &la, &lo, l->region[0] ? l->region : nullptr, out)) return true;
+#ifdef DH8_MSFS2020
+  // Keep the original procedure leg and constraints when its ident is absent locally.
+  if (l->hasFixPosition) {
+    *out = Wpt();
+    out->id = l->fix; out->region = l->region; out->kind = "FIX";
+    out->lat = l->fixLat; out->lon = l->fixLon;
+    return true;
+  }
+#endif
+  return false;
 }
 
 struct ProcCtx { const char *kind; const char *icao; const char *name; const Wpt *start; double elev; };
